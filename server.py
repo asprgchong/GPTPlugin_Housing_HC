@@ -12,6 +12,19 @@ from starlette.responses import PlainTextResponse
 
 DB_FILE = Path(__file__).parent / "data" / "homes.db"
 
+PANEL_FILE = Path(__file__).parent / "panel.html"
+
+PANEL_URI = "ui://panel/home-results-v3.html"
+PANEL_DESCRIPTION = (
+    "A panel that already shows the user every home in this result, on a map and in "
+    "a list: price, address, "
+    "bedrooms, bathrooms, size, home type, HOA fee, listing type and days listed, plus "
+    "how many homes could not be checked. Do not list the homes again, and do not add "
+    "your own cards, table or map of them. Reply in two or three sentences: say what "
+    "stands out, mention anything that could not be checked, and suggest one way to "
+    "narrow or widen the search."
+)
+
 log = logging.getLogger("house-plugin")
 
 ALLOWED_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
@@ -57,6 +70,29 @@ RESULT_COLUMNS = (
     "listing_type, days_on_market, latitude, longitude"
 )
 
+@mcp.resource(
+    PANEL_URI,
+    name="home-results",
+    title="Home results",
+    description="A list of the homes that search_homes found.",
+    mime_type="text/html;profile=mcp-app",
+    meta={
+        "ui": {
+            "prefersBorder": True,
+            # The only outside addresses the panel may load from: the map
+            # library, and the map images. Everything else stays blocked.
+            "csp": {
+                "resourceDomains": ["https://unpkg.com", "https://tile.openstreetmap.org"],
+                "connectDomains": [],
+            },
+        },
+        "openai/widgetDescription": PANEL_DESCRIPTION,
+    },
+)
+def home_results_widget() -> str:
+    """Hand ChatGPT the panel's HTML when it asks for it."""
+    return PANEL_FILE.read_text()
+
 @mcp.tool(
     title="Search homes",
     annotations=ToolAnnotations(
@@ -65,6 +101,11 @@ RESULT_COLUMNS = (
         idempotentHint=True,
         openWorldHint=False,
     ),
+    meta={
+        "ui": {"resourceUri": PANEL_URI},
+        "openai/toolInvocation/invoking": "Searching homes",
+        "openai/toolInvocation/invoked": "Searched homes",
+    },
 )
 def search_homes(
     city: str | None = None,
@@ -83,6 +124,11 @@ def search_homes(
     """Search real homes for sale. Use this whenever the user is looking for a home.
 
     Only pass the filters the user actually asked for.
+
+    The user sees every returned home in a panel next to your reply. Do not
+    list the homes again and do not add your own cards, table or map. Reply in
+    two or three sentences: say what stands out, mention anything in
+    could_not_check, and suggest one way to narrow or widen the search.
 
     Show only what this tool returns. It has no photos, map pins, ratings or
     business details. Images and place information from other sources often
@@ -174,6 +220,7 @@ def search_homes(
         result: dict[str, Any] = {
             "total_matches": total,
             "showing": len(rows),
+            "offset": offset,
             "next_offset": offset + len(rows) if offset + len(rows) < total else None,
             "homes": [dict(row) for row in rows],
             "could_not_check": could_not_check,

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home results</title>
+<!-- The map library's styles. If this is blocked, the map stays hidden and the list still works. -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+  :root {
+    --text: #1a1a1a; --muted: #6b6b6b; --line: #e3e3e3; --card: #ffffff;
+    --tag-bg: #fff4d6; --tag-text: #7a5200; --note-bg: #f4f4f4;
+    --accent: #1f5fd1; --pin-bg: #ffffff; --pin-text: #1a1a1a;
+  }
+  :root[data-theme="dark"] {
+    --text: #f2f2f2; --muted: #a8a8a8; --line: #3a3a3a; --card: #212121;
+    --tag-bg: #4a3a10; --tag-text: #ffd97a; --note-bg: #2a2a2a;
+    --accent: #6ea0ff; --pin-bg: #ffffff; --pin-text: #1a1a1a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px; line-height: 1.45; color: var(--text); padding: 14px;
+  }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 2px; }
+  .sub { color: var(--muted); margin: 0 0 12px; font-size: 14px; }
+  .note { background: var(--note-bg); border-radius: 8px; padding: 9px 12px; margin: 0 0 12px; font-size: 14px; }
+
+  #map { height: 260px; border: 1px solid var(--line); border-radius: 12px; margin: 0 0 12px; overflow: hidden; z-index: 0; }
+  .pin {
+    position: absolute; transform: translate(-50%, -100%); white-space: nowrap; cursor: pointer;
+    background: var(--pin-bg); color: var(--pin-text); border: 1.5px solid var(--accent);
+    border-radius: 12px; padding: 1px 7px; font-size: 12px; font-weight: 600; line-height: 1.5;
+  }
+  .pin.selected { background: var(--accent); color: #ffffff; }
+
+  ol { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+  li { padding: 12px 14px; border-top: 1px solid var(--line); cursor: pointer; }
+  li:first-child { border-top: 0; }
+  li:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  li.selected { background: var(--note-bg); box-shadow: inset 3px 0 0 var(--accent); }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .price { font-size: 19px; font-weight: 600; }
+  .tag { background: var(--tag-bg); color: var(--tag-text); border-radius: 6px; padding: 2px 8px; font-size: 13px; white-space: nowrap; }
+  .address { margin: 2px 0; }
+  .facts { color: var(--muted); font-size: 14px; }
+  .unknown { font-style: italic; }
+  .more { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<h1 id="title">Searching for homes…</h1>
+<p class="sub" id="sub"></p>
+<p class="note" id="note" hidden></p>
+<div id="map" hidden></div>
+<ol id="list" hidden></ol>
+<p class="more" id="more" hidden></p>
+
+<script>
+// ---------- 1. Talking to ChatGPT ----------
+// The panel runs inside a frame. It talks to ChatGPT (the "host") by posting
+// small JSON messages to the parent window. This is the MCP Apps bridge.
+let nextId = 1;
+const waiting = new Map();   // requests we sent that have not been answered yet
+let ready = false;
+
+function post(message) { window.parent.postMessage(message, "*"); }
+function notify(method, params) { post({ jsonrpc: "2.0", method, params }); }
+function request(method, params) {
+  const id = nextId++;
+  post({ jsonrpc: "2.0", id, method, params });
+  return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
+}
+
+window.addEventListener("message", (event) => {
+  if (event.source !== window.parent) return;            // only listen to the host
+  const message = event.data;
+  if (!message || message.jsonrpc !== "2.0") return;
+
+  if (message.method === undefined && waiting.has(message.id)) {   // an answer to our request
+    const { resolve, reject } = waiting.get(message.id);
+    waiting.delete(message.id);
+    message.error ? reject(message.error) : resolve(message.result);
+  } else if (message.method === "ui/notifications/tool-result") {  // the search result arrived
+    showResult(message.params);
+  } else if (message.method === "ui/notifications/host-context-changed") {
+    applyHostContext(message.params);
+  } else if (message.id !== undefined) {                           // the host asked us something
+    post({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+
+function applyHostContext(context) {
+  if (context && context.theme) document.documentElement.dataset.theme = context.theme;
+}
+
+function reportSize() {
+  if (!ready) return;
+  const height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+  notify("ui/notifications/size-changed", { height });
+}
+
+// ---------- 2. Drawing the list ----------
+const WORDS = { bedrooms: "bedroom count", bathrooms: "bathroom count", square_footage: "square footage" };
+const number = (value) => Number(value).toLocaleString("en-US");
+let homes = [];          // the homes currently shown
+let selectedId = null;   // the home the user last picked, in the list or on the map
+
+// Build an element with plain text. We never paste listing text in as HTML,
+// so nothing in the data can run as code.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function fact(value, known, unknownText) {
+  return value === null || value === undefined
+    ? el("span", "unknown", unknownText)
+    : el("span", "", known(value));
+}
+
+function homeRow(home) {
+  const row = el("li");
+  row.dataset.id = home.id;
+  row.tabIndex = 0;
+  row.addEventListener("click", () => select(home.id, "list"));
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(home.id, "list"); }
+  });
+
+  const top = el("div", "top");
+  top.append(el("span", "price", "$" + number(home.price)));
+  if (home.listing_type && home.listing_type !== "Standard") top.append(el("span", "tag", home.listing_type));
+  row.append(top);
+
+  row.append(el("div", "address", home.address));
+
+  const facts = el("div", "facts");
+  const parts = [
+    fact(home.bedrooms, (v) => v + " bd", "beds not listed"),
+    fact(home.bathrooms, (v) => v + " ba", "baths not listed"),
+    fact(home.square_footage, (v) => number(v) + " sqft", "size not listed"),
+    el("span", "", home.property_type || "type not listed"),
+  ];
+  if (home.hoa_fee !== null && home.hoa_fee !== undefined) parts.push(el("span", "", "$" + number(home.hoa_fee) + "/mo HOA"));
+  if (home.days_on_market !== null && home.days_on_market !== undefined) parts.push(el("span", "", home.days_on_market + (home.days_on_market === 1 ? " day listed" : " days listed")));
+  parts.forEach((part, index) => { if (index) facts.append(" · "); facts.append(part); });
+  row.append(facts);
+  return row;
+}
+
+function showResult(result) {
+  const data = result && result.structuredContent;
+  if (!data) return;
+  const title = document.getElementById("title"), sub = document.getElementById("sub");
+  const note = document.getElementById("note"), list = document.getElementById("list");
+  const more = document.getElementById("more");
+
+  if (data.error) { title.textContent = "Search unavailable"; sub.textContent = data.error; return; }
+
+  homes = data.homes || [];
+  selectedId = null;
+  const first = (data.offset || 0) + 1;
+  title.textContent = data.total_matches === 1 ? "1 home matches" : number(data.total_matches) + " homes match";
+  sub.textContent = homes.length && homes.length < data.total_matches
+    ? "Showing " + first + " to " + (first + homes.length - 1)
+    : "";
+
+  const unchecked = Object.entries(data.could_not_check || {})
+    .map(([field, count]) => number(count) + " more " + (count === 1 ? "home has" : "homes have") + " no " + (WORDS[field] || field) + " listed");
+  const notes = unchecked.length ? [unchecked.join("; ") + ", so they could not be checked."] : [];
+  if (data.note) notes.push(data.note);
+  note.textContent = notes.join(" ");
+  note.hidden = notes.length === 0;
+
+  list.replaceChildren(...homes.map(homeRow));
+  list.hidden = homes.length === 0;
+
+  more.textContent = data.next_offset !== null && data.next_offset !== undefined
+    ? "There are more homes. Ask for the next batch to see them." : "";
+  more.hidden = more.textContent === "";
+
+  drawMap();
+  reportSize();
+}
+
+// ---------- 3. Drawing the map ----------
+// The map is an extra. If the map library or the map images cannot load,
+// the map stays hidden and everything above keeps working.
+const LEAFLET_JS = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+const LEAFLET_JS_CHECK = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=";  // refuses a tampered copy
+const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+let map = null, pinLayer = null;
+const pins = new Map();   // home id -> { marker, label }
+
+function shortPrice(price) {
+  if (price >= 1000000) return "$" + (price / 1000000).toFixed(price % 1000000 === 0 ? 0 : 1) + "M";
+  return "$" + Math.round(price / 1000) + "k";
+}
+
+function drawMap() {
+  const box = document.getElementById("map");
+  const placed = homes.filter((home) => typeof home.latitude === "number" && typeof home.longitude === "number");
+  if (!window.L || placed.length === 0) { box.hidden = true; return; }
+
+  try {
+    box.hidden = false;
+    if (!map) {
+      // Scrolling the page should not zoom the map by accident, so wheel zoom is off.
+      map = L.map(box, { scrollWheelZoom: false });
+      map.attributionControl.setPrefix(false);
+      L.tileLayer(TILE_URL, {
+        maxZoom: 19,
+        attribution: "© OpenStreetMap contributors",
+        referrerPolicy: "strict-origin-when-cross-origin",   // OpenStreetMap asks for this
+      }).addTo(map);
+      pinLayer = L.layerGroup().addTo(map);
+    }
+
+    pinLayer.clearLayers();
+    pins.clear();
+    for (const home of placed) {
+      const label = el("div", "pin", shortPrice(home.price));
+      const marker = L.marker([home.latitude, home.longitude], {
+        icon: L.divIcon({ className: "", html: label, iconSize: [0, 0] }),
+        title: home.address,
+        riseOnHover: true,
+      }).addTo(pinLayer);
+      marker.on("click", () => select(home.id, "map"));
+      pins.set(home.id, { marker, label });
+    }
+
+    map.invalidateSize();
+    if (placed.length === 1) map.setView([placed[0].latitude, placed[0].longitude], 15);
+    else map.fitBounds(placed.map((home) => [home.latitude, home.longitude]), { padding: [36, 36], maxZoom: 16 });
+  } catch (error) {
+    box.hidden = true;   // never let a map problem break the list
+  }
+}
+
+// Picking a home in one place highlights it in the other.
+function select(id, from) {
+  selectedId = id;
+  for (const row of document.querySelectorAll("#list li")) row.classList.toggle("selected", row.dataset.id === id);
+  for (const [homeId, pin] of pins) {
+    pin.label.classList.toggle("selected", homeId === id);
+    pin.marker.setZIndexOffset(homeId === id ? 1000 : 0);
+  }
+  if (from === "list" && map && pins.has(id)) map.panTo(pins.get(id).marker.getLatLng());
+}
+
+function loadMapLibrary() {
+  const script = document.createElement("script");
+  script.src = LEAFLET_JS;
+  script.integrity = LEAFLET_JS_CHECK;
+  script.crossOrigin = "";
+  script.onload = () => { drawMap(); reportSize(); };
+  script.onerror = () => {};   // no map library: the list is still shown
+  document.head.append(script);
+}
+
+// ---------- 4. Starting up ----------
+new ResizeObserver(reportSize).observe(document.documentElement);
+loadMapLibrary();
+
+request("ui/initialize", {
+  appInfo: { name: "home-results", version: "0.3.0" },
+  appCapabilities: {},
+  protocolVersion: "2026-01-26",
+}).then((result) => {
+  applyHostContext(result && result.hostContext);
+  ready = true;
+  notify("ui/notifications/initialized", {});
+  reportSize();
+}).catch(() => {});
+</script>
+</body>
+</html>

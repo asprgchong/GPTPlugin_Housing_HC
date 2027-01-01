@@ -33,6 +33,7 @@
   li .chips { margin: 6px 0 0; }
   .chip { background: var(--ok-bg); color: var(--ok-text); border-radius: 999px; padding: 2px 10px; font-size: 13px; }
   .chip.unsure { background: var(--tag-bg); color: var(--tag-text); }
+  .chip.nocheck { background: transparent; color: var(--muted); border: 1px dashed var(--muted); padding: 1px 9px; }
   .note { background: var(--note-bg); border-radius: 8px; padding: 9px 12px; margin: 0 0 12px; font-size: 14px; }
 
   /* Map and list sit side by side when the panel is wide, and stack when it is narrow. */
@@ -64,12 +65,25 @@
   li.selected { background: var(--note-bg); box-shadow: inset 3px 0 0 var(--accent); }
   .top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .price { font-size: 19px; font-weight: 600; }
+  .side { display: flex; align-items: center; gap: 8px; }
+  .save {
+    font: inherit; font-size: 13px; color: var(--text); background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 2px 10px; cursor: pointer; white-space: nowrap;
+  }
+  .save { min-width: 72px; text-align: center; }
+  .save:hover:not(:disabled) { border-color: var(--accent); }
+  .save:disabled { cursor: default; }
+  .save.done { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; opacity: 1; }
   .tag { background: var(--tag-bg); color: var(--tag-text); border-radius: 6px; padding: 2px 8px; font-size: 13px; white-space: nowrap; }
   .address { margin: 2px 0; }
   .facts { color: var(--muted); font-size: 14px; }
   .unknown { font-style: italic; }
   .transit { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 1px; margin-top: 5px; font-size: 14px; }
   .transit .label { color: var(--muted); }
+  .mark { font-size: 12px; }
+  .weblink { display: inline-block; margin-top: 6px; font-size: 13px; color: var(--accent); text-decoration: none; }
+  .weblink:hover, .weblink:focus-visible { text-decoration: underline; }
+  .sources { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
   .more { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
   .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
   .pager .size { margin-left: auto; }
@@ -95,6 +109,7 @@
   <ol id="list" hidden></ol>
 </div>
 <p class="hint" id="picked" hidden></p>
+<p class="hint" id="status" aria-live="polite" hidden></p>
 <div class="pager" id="pager" hidden>
   <button type="button" id="earlier">Earlier</button>
   <span id="pagerText" aria-live="polite"></span>
@@ -102,6 +117,7 @@
   <label class="size">Show <select id="pageSize"></select> at a time</label>
 </div>
 <p class="more" id="more" hidden></p>
+<p class="sources" id="sources" hidden></p>
 
 <script>
 // ---------- 1. Talking to ChatGPT ----------
@@ -157,8 +173,47 @@ function reportSize() {
   notify("ui/notifications/size-changed", { height });
 }
 
+// Open a web page outside the chat. The host does the opening and may ask the user first.
+// If the host or the user says no, that is the answer: we do not try another way.
+async function openLink(url) {
+  try {
+    await request("ui/open-link", { url });
+  } catch (error) {
+    if (!error || error.code !== -32601) return;          // anything but "I do not know this request" is a no
+    if (window.openai && typeof window.openai.openExternal === "function") return window.openai.openExternal({ href: url });
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
 // ---------- 2. Drawing the list ----------
-const WORDS = { bedrooms: "bedroom count", bathrooms: "bathroom count", square_footage: "square footage", transit: "transit facts" };
+const WORDS = { bedrooms: "bedroom count", bathrooms: "bathroom count", square_footage: "square footage", transit: "transit facts",
+                garage: "garage", basement: "basement", central_air: "central air" };
+// How to say that a value is not known for a home.
+const NOT_KNOWN = { bedrooms: "no bedroom count listed", bathrooms: "no bathroom count listed",
+                    square_footage: "no size listed or on county record", transit: "no transit facts",
+                    garage: "no garage record", basement: "no basement record", central_air: "no central air record" };
+
+// County facts in plain words. Each returns null when the county does not say.
+const COUNTY_WORDS = {
+  garage: (c) => c.garage_spaces === undefined ? null : c.garage_spaces > 0 ? Number(c.garage_spaces) + "-car garage" : "No garage",
+  basement: (c) => c.basement === undefined ? null
+    : c.basement === "Full" ? "Full basement" : c.basement === "Partial" ? "Partial basement"
+    : c.basement === "Slab" ? "No basement (slab)" : c.basement === "Crawl" ? "No basement (crawl space)" : "Basement: " + c.basement,
+  air: (c) => c.central_air === undefined ? null : c.central_air ? "Central air" : "No central air",
+  units: (c) => c.units_in_building === undefined ? null : number(c.units_in_building) + (c.units_in_building === 1 ? " home" : " homes") + " in the building",
+  buildings: (c) => c.buildings_on_parcel === undefined ? null : c.buildings_on_parcel + " buildings on the parcel, facts are for the first",
+};
+// What the county says about a home, as a list of short phrases.
+function countyFacts(home) {
+  const county = home.county;
+  if (!county) return [];
+  const filled = home.from_county || [];
+  const facts = [filled.includes("year_built") ? "Built " + county.year_built : null];
+  for (const words of Object.values(COUNTY_WORDS)) facts.push(words(county));
+  if (county.matched !== "this home") facts.push("record is for the building, not this unit");
+  if (county.parcel) facts.push("Parcel " + county.parcel);
+  return facts.filter(Boolean);
+}
 const number = (value) => Number(value).toLocaleString("en-US");
 let lastData = null;     // the whole result currently shown
 let homes = [];          // the homes currently shown
@@ -191,7 +246,24 @@ function homeRow(home) {
 
   const top = el("div", "top");
   top.append(el("span", "price", "$" + number(home.price)));
-  if (home.listing_type && home.listing_type !== "Standard") top.append(el("span", "tag", home.listing_type));
+  const side = el("div", "side");
+  if (home.listing_type && home.listing_type !== "Standard") side.append(el("span", "tag", home.listing_type));
+  if (home.saved !== undefined) {   // only when the server supports saving
+    const button = el("button", "save", "Save");
+    button.type = "button";
+    paintSaveButton(home, button);
+    // A click saves the home, or removes it if it is already saved. It must not also select the row.
+    button.addEventListener("click", (event) => { event.stopPropagation(); toggleSaved(home, button); });
+    // On a saved home the button offers to remove it while the pointer or the keyboard is on it.
+    const offer = (on) => () => { if (home.saved && !button.disabled) button.textContent = on ? "Remove" : "Saved"; };
+    button.addEventListener("mouseenter", offer(true));
+    button.addEventListener("focus", offer(true));
+    button.addEventListener("mouseleave", offer(false));
+    button.addEventListener("blur", offer(false));
+    button.addEventListener("keydown", (event) => event.stopPropagation());
+    side.append(button);
+  }
+  top.append(side);
   row.append(top);
 
   row.append(el("div", "address", home.address));
@@ -203,6 +275,11 @@ function homeRow(home) {
     fact(home.square_footage, (v) => number(v) + " sqft", "size not listed"),
     el("span", "", home.property_type || "type not listed"),
   ];
+  const filled = home.from_county || [];
+  // A size the listing did not give, filled from county records, says so.
+  if (filled.includes("square_footage")) parts[2].append(el("span", "mark", " (county record)"));
+  // The listing's own year goes here. A year filled from the county goes on the County line.
+  if (home.year_built && !filled.includes("year_built")) parts.push(el("span", "", "built " + home.year_built));
   if (home.hoa_fee !== null && home.hoa_fee !== undefined) parts.push(el("span", "", "$" + number(home.hoa_fee) + "/mo HOA"));
   if (home.days_on_market !== null && home.days_on_market !== undefined) parts.push(el("span", "", home.days_on_market + (home.days_on_market === 1 ? " day listed" : " days listed")));
   parts.forEach((part, index) => { if (index) facts.append(" · "); facts.append(part); });
@@ -216,18 +293,37 @@ function homeRow(home) {
     row.append(chips);
   }
 
+  // Train, Bus and County lines share one small table, so their labels line up.
+  const details = el("div", "transit");
   if (home.transit) {
-    const transit = el("div", "transit");
     for (const station of home.transit.train_stations || []) {
-      transit.append(el("span", "label", "Train"));
-      transit.append(el("span", "", stationText(station) + " · about " + station.walk_minutes + " min walk"));
+      details.append(el("span", "label", "Train"));
+      details.append(el("span", "", stationText(station) + " · about " + station.walk_minutes + " min walk"));
     }
     const routes = (home.transit.bus_routes_nearby || "").split(", ").filter(Boolean);
-    transit.append(el("span", "label", "Bus"));
-    transit.append(routes.length
+    details.append(el("span", "label", "Bus"));
+    details.append(routes.length
       ? el("span", "", routes.slice(0, 8).join(", ") + (routes.length > 8 ? " and " + (routes.length - 8) + " more" : ""))
       : el("span", "", "no stop within a 5 minute walk"));
-    row.append(transit);
+  }
+  const county = countyFacts(home);
+  if (county.length) {
+    const label = el("span", "label", "County");
+    label.title = "From Cook County Assessor public records" + (home.county.tax_year ? ", tax year " + home.county.tax_year : "");
+    details.append(label);
+    details.append(el("span", "", county.join(" · ")));
+  }
+  if (details.childElementCount) row.append(details);
+
+  // We have no photos. This link searches the address on the web, where listing sites show theirs.
+  if (home.address) {
+    const link = el("a", "weblink", "Search this address on the web \u2197");
+    link.href = "https://www.google.com/search?q=" + encodeURIComponent(home.address);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); openLink(link.href); });
+    link.addEventListener("keydown", (event) => event.stopPropagation());
+    row.append(link);
   }
   return row;
 }
@@ -251,7 +347,9 @@ function showResult(result) {
   selectedId = null;
   document.getElementById("picked").hidden = true;
   const first = (data.offset || 0) + 1;
-  title.textContent = data.total_matches === 1 ? "1 home matches" : number(data.total_matches) + " homes match";
+  title.textContent = data.title
+    || (data.total_matches === 1 ? "1 home matches" : number(data.total_matches) + " homes match");
+  document.getElementById("status").hidden = true;
   const subParts = [];
   if (homes.length && homes.length < data.total_matches) subParts.push("Showing " + first + " to " + (first + homes.length - 1));
   if (homes.length && data.sorted_by) subParts.push("Sorted by " + data.sorted_by);
@@ -263,6 +361,8 @@ function showResult(result) {
   const bar = document.getElementById("criteria");
   criteriaByField = {};
   bar.replaceChildren(...(data.criteria || []).map((item) => {
+    // Something the user asked for that this search has no data on. It gets no tick.
+    if (item.status === "cannot_check") return el("span", "chip nocheck", "Can\u2019t check: " + item.label);
     if (item.field) criteriaByField[item.field] = item.label;
     const unsure = data.unknown_included && item.field && couldNot[item.field];
     return el("span", unsure ? "chip unsure" : "chip", (unsure ? "? " : "\u2713 ") + item.label);
@@ -275,8 +375,14 @@ function showResult(result) {
       + "They come last and are marked with a question mark.");
   } else {
     const unchecked = Object.entries(couldNot)
-      .map(([field, count]) => number(count) + " more " + (count === 1 ? "home has" : "homes have") + " no " + (WORDS[field] || field) + " listed");
+      .map(([field, count]) => number(count) + " more " + (count === 1 ? "home has " : "homes have ") + (NOT_KNOWN[field] || "no " + field));
     if (unchecked.length) notes.push(unchecked.join("; ") + ", so they could not be checked. Ask to include them to see them.");
+  }
+  const noData = data.cannot_check || [];
+  if (noData.length) {
+    const named = noData.length > 1 ? noData.slice(0, -1).join(", ") + " or " + noData[noData.length - 1] : noData[0];
+    notes.push("This search has no data on " + named + ", so the homes here were not checked for "
+      + (noData.length === 1 ? "it" : "them") + ". To look for yourself, use the web link on a home.");
   }
   if (data.note) notes.push(data.note);
   note.textContent = notes.join(" ");
@@ -310,7 +416,59 @@ function showResult(result) {
   more.textContent = hasLater && !data.query ? "There are more homes. Ask for the next batch to see them." : "";
   more.hidden = more.textContent === "";
 
+  // Where the facts come from, said once at the bottom.
+  const sources = ["listings from RentCast"];
+  if (homes.some((home) => home.transit)) sources.push("transit from CTA and Metra schedules, with estimated walk times");
+  const withCounty = homes.find((home) => home.county);
+  if (withCounty) {
+    sources.push("county facts from Cook County Assessor open data"
+      + (withCounty.county.tax_year ? ", tax year " + withCounty.county.tax_year : ""));
+  }
+  const sourcesLine = document.getElementById("sources");
+  sourcesLine.textContent = "Sources: " + sources.join("; ") + ".";
+  sourcesLine.hidden = homes.length === 0;
+
   drawMap();
+  reportSize();
+}
+
+// Make the button match the home: "Save" for a home that is not saved, "Saved" for one that is.
+function paintSaveButton(home, button) {
+  button.disabled = false;
+  button.textContent = home.saved ? "Saved" : "Save";
+  button.className = home.saved ? "save done" : "save";
+  button.setAttribute("aria-pressed", home.saved ? "true" : "false");
+  button.title = home.saved ? "Saved. Select to remove it from your shortlist." : "Save to your shortlist";
+}
+
+// Save a home, or remove it if it is already saved, by asking the server directly.
+async function toggleSaved(home, button) {
+  const status = document.getElementById("status");
+  const removing = Boolean(home.saved);
+  button.disabled = true;
+  button.textContent = removing ? "Removing…" : "Saving…";
+  try {
+    const result = await callTool(removing ? "remove_saved_home" : "save_home", { home_id: home.id });
+    const answer = result && result.structuredContent;
+    if (!answer || result.isError || answer.error || (!removing && !answer.saved)) throw new Error("not done");
+    home.saved = !removing;
+    const count = answer.saved_count + (answer.saved_count === 1 ? " home." : " homes.");
+    status.textContent = removing
+      ? "Removed. Your shortlist has " + count + " Select Save to put it back."
+      : "Saved. Your shortlist has " + count
+        + (lastData && lastData.view === "shortlist" ? "" : " Ask for \u201cmy saved homes\u201d to see it.");
+    // When the panel is showing the shortlist itself, keep its heading in step.
+    if (lastData && lastData.view === "shortlist") {
+      document.getElementById("title").textContent = answer.saved_count === 1 ? "1 saved home" : answer.saved_count + " saved homes";
+    }
+    tellChat();
+  } catch (error) {
+    status.textContent = removing
+      ? "Could not remove from the panel. Ask in the chat instead: \u201cremove this home from my shortlist\u201d."
+      : "Could not save from the panel. Ask in the chat instead: \u201csave this home\u201d.";
+  }
+  paintSaveButton(home, button);
+  status.hidden = false;
   reportSize();
 }
 
@@ -362,6 +520,9 @@ function describeHome(home) {
   if (home.unknown && home.unknown.length) {
     lines.push("Not confirmed for this home: " + home.unknown.map((field) => criteriaByField[field] || field).join(", "));
   }
+  const county = countyFacts(home);
+  if (county.length) lines.push("From Cook County Assessor records: " + county.join(", "));
+  if ((home.from_county || []).includes("square_footage")) lines.push("The size is from the county record, because the listing gave none.");
   if (home.transit) {
     for (const station of home.transit.train_stations || []) {
       lines.push("Train: " + stationText(station) + ", about " + station.walk_minutes + " min walk");
@@ -376,7 +537,8 @@ function describeHome(home) {
 function tellChat() {
   if (!lastData) return;
   const first = (lastData.offset || 0) + 1;
-  const lines = homes.map((home, index) => (first + index) + ". " + home.address + ", $" + number(home.price) + " (id " + home.id + ")");
+  const lines = homes.map((home, index) => (first + index) + ". " + home.address + ", $" + number(home.price)
+    + " (id " + home.id + ")" + (home.saved ? " [saved to the shortlist]" : ""));
   let text = "The panel now shows homes " + first + " to " + (first + homes.length - 1)
     + " of " + lastData.total_matches + ":\n" + lines.join("\n");
   const picked = homes.find((home) => home.id === selectedId);
@@ -510,7 +672,7 @@ new ResizeObserver(reportSize).observe(document.documentElement);
 loadMapLibrary();
 
 request("ui/initialize", {
-  appInfo: { name: "home-results", version: "0.8.0" },
+  appInfo: { name: "home-results", version: "0.12.0" },
   appCapabilities: {},
   protocolVersion: "2026-01-26",
 }).then((result) => {

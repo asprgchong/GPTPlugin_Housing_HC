@@ -62,11 +62,18 @@ def main() -> None:
     for home in data["homes"]:
         def show(value, suffix=""):
             return "?" if value is None else f"{value:g}{suffix}"
+        filled = home.get("from_county", [])
+        size = show(home["square_footage"]) + (" sqft (county)" if "square_footage" in filled else " sqft")
         print(f"  ${home['price']:>10,} | {show(home['bedrooms'])} bd | {show(home['bathrooms'])} ba | "
-              f"{show(home['square_footage'])} sqft | {show(home['days_on_market'])} days | "
+              f"{size} | {show(home['days_on_market'])} days | "
               f"{home['property_type']} | {home['listing_type']} | {home['address']}")
         if home.get("unknown"):
             print(f"               ? not confirmed: {', '.join(home['unknown'])}")
+        county = home.get("county")
+        if county:
+            facts = [f"{name.replace('_', ' ')}: {value}" for name, value in county.items() if name not in ("matched", "parcel", "tax_year")]
+            print(f"               county record for {county['matched']}"
+                  + (f" (parcel {county['parcel']})" if county.get("parcel") else "") + ": " + ", ".join(facts))
         transit = home.get("transit")
         if transit:
             for station in transit["train_stations"]:

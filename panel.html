@@ -12,13 +12,16 @@
     --text: #1a1a1a; --muted: #6b6b6b; --line: #e3e3e3; --card: #ffffff;
     --tag-bg: #fff4d6; --tag-text: #7a5200; --note-bg: #f4f4f4;
     --accent: #1f5fd1; --pin-bg: #ffffff; --pin-text: #1a1a1a;
+    --ok-bg: #e4f3e8; --ok-text: #1c6431;
   }
   :root[data-theme="dark"] {
     --text: #f2f2f2; --muted: #a8a8a8; --line: #3a3a3a; --card: #212121;
     --tag-bg: #4a3a10; --tag-text: #ffd97a; --note-bg: #2a2a2a;
     --accent: #6ea0ff; --pin-bg: #ffffff; --pin-text: #1a1a1a;
+    --ok-bg: #1d3a27; --ok-text: #9fe0b1;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; background: transparent; }
   body {
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -26,17 +29,35 @@
   }
   h1 { font-size: 17px; font-weight: 600; margin: 0 0 2px; }
   .sub { color: var(--muted); margin: 0 0 12px; font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+  li .chips { margin: 6px 0 0; }
+  .chip { background: var(--ok-bg); color: var(--ok-text); border-radius: 999px; padding: 2px 10px; font-size: 13px; }
+  .chip.unsure { background: var(--tag-bg); color: var(--tag-text); }
   .note { background: var(--note-bg); border-radius: 8px; padding: 9px 12px; margin: 0 0 12px; font-size: 14px; }
 
-  #map { height: 260px; border: 1px solid var(--line); border-radius: 12px; margin: 0 0 12px; overflow: hidden; z-index: 0; }
+  /* Map and list sit side by side when the panel is wide, and stack when it is narrow. */
+  .layout { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  .mapbox { display: flex; flex-direction: column; min-height: 0; }
+  #map { height: 240px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; z-index: 0; }
+  @media (min-width: 640px) {
+    .layout.with-map { grid-template-columns: minmax(0, 9fr) minmax(0, 11fr); height: 480px; }
+    .layout.with-map #map { flex: 1; height: auto; min-height: 0; }
+    .layout.with-map ol { max-height: none; height: 100%; }
+  }
   .pin {
     position: absolute; transform: translate(-50%, -100%); white-space: nowrap; cursor: pointer;
     background: var(--pin-bg); color: var(--pin-text); border: 1.5px solid var(--accent);
     border-radius: 12px; padding: 1px 7px; font-size: 12px; font-weight: 600; line-height: 1.5;
   }
   .pin.selected { background: var(--accent); color: #ffffff; }
+  .station-dot { stroke: var(--pin-text); stroke-width: 2; fill: #ffffff; fill-opacity: 1; }
+  .station-dot.active { stroke: var(--accent); stroke-width: 4; }
+  .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+  #picked { color: var(--text); font-size: 14px; margin: 10px 0 0; }
 
-  ol { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+  /* The list has a fixed height and scrolls inside it, so the map stays in view. */
+  ol { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+       position: relative; max-height: 400px; overflow-y: auto; }
   li { padding: 12px 14px; border-top: 1px solid var(--line); cursor: pointer; }
   li:first-child { border-top: 0; }
   li:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -47,15 +68,39 @@
   .address { margin: 2px 0; }
   .facts { color: var(--muted); font-size: 14px; }
   .unknown { font-style: italic; }
+  .transit { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 1px; margin-top: 5px; font-size: 14px; }
+  .transit .label { color: var(--muted); }
   .more { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
+  .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
+  .pager .size { margin-left: auto; }
+  .pager select { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 5px 6px; }
+  .pager button {
+    font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 12px; cursor: pointer;
+  }
+  .pager button:hover:not(:disabled) { border-color: var(--accent); }
+  .pager button:disabled { opacity: 0.45; cursor: default; }
 </style>
 </head>
 <body>
 <h1 id="title">Searching for homes…</h1>
 <p class="sub" id="sub"></p>
+<div class="chips" id="criteria" hidden></div>
 <p class="note" id="note" hidden></p>
-<div id="map" hidden></div>
-<ol id="list" hidden></ol>
+<div class="layout" id="layout">
+  <div class="mapbox" id="mapbox" hidden>
+    <div id="map"></div>
+    <p class="hint" id="hint" hidden>Price tags are homes. Circles are train stations. Pinch, or hold Ctrl and scroll, to zoom.</p>
+  </div>
+  <ol id="list" hidden></ol>
+</div>
+<p class="hint" id="picked" hidden></p>
+<div class="pager" id="pager" hidden>
+  <button type="button" id="earlier">Earlier</button>
+  <span id="pagerText" aria-live="polite"></span>
+  <button type="button" id="later">More</button>
+  <label class="size">Show <select id="pageSize"></select> at a time</label>
+</div>
 <p class="more" id="more" hidden></p>
 
 <script>
@@ -92,6 +137,16 @@ window.addEventListener("message", (event) => {
   }
 });
 
+// Ask the server for something directly, without going through the chat.
+async function callTool(name, args) {
+  try {
+    return await request("tools/call", { name, arguments: args });
+  } catch (error) {
+    if (window.openai && typeof window.openai.callTool === "function") return await window.openai.callTool(name, args);
+    throw error;
+  }
+}
+
 function applyHostContext(context) {
   if (context && context.theme) document.documentElement.dataset.theme = context.theme;
 }
@@ -103,9 +158,11 @@ function reportSize() {
 }
 
 // ---------- 2. Drawing the list ----------
-const WORDS = { bedrooms: "bedroom count", bathrooms: "bathroom count", square_footage: "square footage" };
+const WORDS = { bedrooms: "bedroom count", bathrooms: "bathroom count", square_footage: "square footage", transit: "transit facts" };
 const number = (value) => Number(value).toLocaleString("en-US");
+let lastData = null;     // the whole result currently shown
 let homes = [];          // the homes currently shown
+let criteriaByField = {};   // field name -> the criterion's label, for "not confirmed" chips
 let selectedId = null;   // the home the user last picked, in the list or on the map
 
 // Build an element with plain text. We never paste listing text in as HTML,
@@ -127,9 +184,9 @@ function homeRow(home) {
   const row = el("li");
   row.dataset.id = home.id;
   row.tabIndex = 0;
-  row.addEventListener("click", () => select(home.id, "list"));
+  row.addEventListener("click", () => select(selectedId === home.id ? null : home.id, "list"));
   row.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(home.id, "list"); }
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(selectedId === home.id ? null : home.id, "list"); }
   });
 
   const top = el("div", "top");
@@ -150,8 +207,35 @@ function homeRow(home) {
   if (home.days_on_market !== null && home.days_on_market !== undefined) parts.push(el("span", "", home.days_on_market + (home.days_on_market === 1 ? " day listed" : " days listed")));
   parts.forEach((part, index) => { if (index) facts.append(" · "); facts.append(part); });
   row.append(facts);
+
+  if (home.unknown && home.unknown.length) {
+    const chips = el("div", "chips");
+    for (const field of home.unknown) {
+      chips.append(el("span", "chip unsure", "? Not confirmed: " + (criteriaByField[field] || WORDS[field] || field)));
+    }
+    row.append(chips);
+  }
+
+  if (home.transit) {
+    const transit = el("div", "transit");
+    for (const station of home.transit.train_stations || []) {
+      transit.append(el("span", "label", "Train"));
+      transit.append(el("span", "", stationText(station) + " · about " + station.walk_minutes + " min walk"));
+    }
+    const routes = (home.transit.bus_routes_nearby || "").split(", ").filter(Boolean);
+    transit.append(el("span", "label", "Bus"));
+    transit.append(routes.length
+      ? el("span", "", routes.slice(0, 8).join(", ") + (routes.length > 8 ? " and " + (routes.length - 8) + " more" : ""))
+      : el("span", "", "no stop within a 5 minute walk"));
+    row.append(transit);
+  }
   return row;
 }
+
+function stationText(station) {
+  return station.name + " · " + station.lines + " (" + station.agency + ")";
+}
+const stationKey = (station) => station.agency + "|" + station.name;
 
 function showResult(result) {
   const data = result && result.structuredContent;
@@ -162,30 +246,144 @@ function showResult(result) {
 
   if (data.error) { title.textContent = "Search unavailable"; sub.textContent = data.error; return; }
 
+  lastData = data;
   homes = data.homes || [];
   selectedId = null;
+  document.getElementById("picked").hidden = true;
   const first = (data.offset || 0) + 1;
   title.textContent = data.total_matches === 1 ? "1 home matches" : number(data.total_matches) + " homes match";
-  sub.textContent = homes.length && homes.length < data.total_matches
-    ? "Showing " + first + " to " + (first + homes.length - 1)
-    : "";
+  const subParts = [];
+  if (homes.length && homes.length < data.total_matches) subParts.push("Showing " + first + " to " + (first + homes.length - 1));
+  if (homes.length && data.sorted_by) subParts.push("Sorted by " + data.sorted_by);
+  if (data.land_left_out) subParts.push("Vacant land not included");
+  sub.textContent = subParts.join(" · ");
 
-  const unchecked = Object.entries(data.could_not_check || {})
-    .map(([field, count]) => number(count) + " more " + (count === 1 ? "home has" : "homes have") + " no " + (WORDS[field] || field) + " listed");
-  const notes = unchecked.length ? [unchecked.join("; ") + ", so they could not be checked."] : [];
+  // The criteria that were applied. A tick means every home shown was checked against it.
+  const couldNot = data.could_not_check || {};
+  const bar = document.getElementById("criteria");
+  criteriaByField = {};
+  bar.replaceChildren(...(data.criteria || []).map((item) => {
+    if (item.field) criteriaByField[item.field] = item.label;
+    const unsure = data.unknown_included && item.field && couldNot[item.field];
+    return el("span", unsure ? "chip unsure" : "chip", (unsure ? "? " : "\u2713 ") + item.label);
+  }));
+  bar.hidden = bar.children.length === 0;
+
+  const notes = [];
+  if (data.unknown_included && data.unknown_matches) {
+    notes.push(number(data.unknown_matches) + " of these " + number(data.total_matches) + " homes could not be fully checked. "
+      + "They come last and are marked with a question mark.");
+  } else {
+    const unchecked = Object.entries(couldNot)
+      .map(([field, count]) => number(count) + " more " + (count === 1 ? "home has" : "homes have") + " no " + (WORDS[field] || field) + " listed");
+    if (unchecked.length) notes.push(unchecked.join("; ") + ", so they could not be checked. Ask to include them to see them.");
+  }
   if (data.note) notes.push(data.note);
   note.textContent = notes.join(" ");
   note.hidden = notes.length === 0;
 
   list.replaceChildren(...homes.map(homeRow));
   list.hidden = homes.length === 0;
+  list.scrollTop = 0;
 
-  more.textContent = data.next_offset !== null && data.next_offset !== undefined
-    ? "There are more homes. Ask for the next batch to see them." : "";
+  // Page buttons and the "how many at a time" choice, when the result says how it was asked for.
+  const hasLater = data.next_offset !== null && data.next_offset !== undefined;
+  const hasEarlier = (data.offset || 0) > 0;
+  const size = pageSize();
+  const pager = document.getElementById("pager");
+  pager.hidden = !(data.query && data.total_matches > Math.min(5, size));
+  document.getElementById("earlier").disabled = !hasEarlier;
+  document.getElementById("later").disabled = !hasLater;
+  document.getElementById("pagerText").textContent = homes.length
+    ? "Page " + (Math.floor((data.offset || 0) / size) + 1) + " of " + Math.ceil(data.total_matches / size)
+      + " · " + first + " to " + (first + homes.length - 1) + " of " + number(data.total_matches)
+    : "";
+  const choices = [...new Set([5, 10, 25, size])].sort((a, b) => a - b);
+  const picker = document.getElementById("pageSize");
+  picker.replaceChildren(...choices.map((count) => {
+    const option = el("option", "", String(count));
+    option.value = String(count);
+    return option;
+  }));
+  picker.value = String(size);
+  picker.disabled = false;
+  more.textContent = hasLater && !data.query ? "There are more homes. Ask for the next batch to see them." : "";
   more.hidden = more.textContent === "";
 
   drawMap();
   reportSize();
+}
+
+// How many homes one page holds: what the search asked for, within the server's 1 to 25.
+function pageSize() {
+  const asked = lastData && lastData.query && Number(lastData.query.limit);
+  return Math.max(1, Math.min(25, asked || homes.length || 10));
+}
+
+// Load another page of the same search, or the same search with a new page size, and show it in place.
+async function turnPage(newOffset, newSize) {
+  if (!lastData || !lastData.query) return;
+  const controls = [document.getElementById("earlier"), document.getElementById("later"), document.getElementById("pageSize")];
+  controls.forEach((control) => { control.disabled = true; });
+  document.getElementById("pagerText").textContent = "Loading…";
+  try {
+    const result = await callTool("search_homes", { ...lastData.query, limit: newSize || pageSize(), offset: newOffset });
+    if (!result || result.isError || !result.structuredContent) throw new Error("no result");
+    showResult(result);
+    tellChat();
+  } catch (error) {
+    showResult({ structuredContent: lastData });   // put the controls back as they were
+    document.getElementById("pagerText").textContent = "Could not load. Ask in the chat instead.";
+  }
+}
+document.getElementById("earlier").addEventListener("click", () => turnPage(Math.max(0, (lastData.offset || 0) - pageSize())));
+document.getElementById("later").addEventListener("click", () => turnPage(lastData.next_offset));
+document.getElementById("pageSize").addEventListener("change", (event) => {
+  const newSize = Number(event.target.value);
+  // Stay on the page that holds the home currently first in the list.
+  turnPage(Math.floor((lastData.offset || 0) / newSize) * newSize, newSize);
+});
+
+// Everything worth knowing about one home, in a few plain lines.
+function describeHome(home) {
+  const known = (value, text) => (value === null || value === undefined ? null : text);
+  const facts = [
+    "$" + number(home.price),
+    known(home.bedrooms, home.bedrooms + " bedrooms") || "bedrooms not listed",
+    known(home.bathrooms, home.bathrooms + " bathrooms") || "bathrooms not listed",
+    known(home.square_footage, number(home.square_footage) + " sq ft") || "size not listed",
+    home.property_type || "type not listed",
+    known(home.hoa_fee, "$" + number(home.hoa_fee) + "/month HOA"),
+    known(home.year_built, "built " + home.year_built),
+    known(home.days_on_market, home.days_on_market + " days listed"),
+    home.listing_type && home.listing_type !== "Standard" ? home.listing_type : null,
+  ].filter(Boolean);
+  const lines = [home.address + " (id " + home.id + ")", facts.join(", ")];
+  if (home.unknown && home.unknown.length) {
+    lines.push("Not confirmed for this home: " + home.unknown.map((field) => criteriaByField[field] || field).join(", "));
+  }
+  if (home.transit) {
+    for (const station of home.transit.train_stations || []) {
+      lines.push("Train: " + stationText(station) + ", about " + station.walk_minutes + " min walk");
+    }
+    lines.push("Bus routes within a 5 minute walk: " + (home.transit.bus_routes_nearby || "none"));
+  }
+  return lines.join("\n");
+}
+
+// Keep ChatGPT up to date with what the panel shows and which home is selected,
+// so "the second one" and "this home" mean the right thing in the chat.
+function tellChat() {
+  if (!lastData) return;
+  const first = (lastData.offset || 0) + 1;
+  const lines = homes.map((home, index) => (first + index) + ". " + home.address + ", $" + number(home.price) + " (id " + home.id + ")");
+  let text = "The panel now shows homes " + first + " to " + (first + homes.length - 1)
+    + " of " + lastData.total_matches + ":\n" + lines.join("\n");
+  const picked = homes.find((home) => home.id === selectedId);
+  text += picked
+    ? "\n\nThe user has selected one home in the panel. When they say \"this home\", \"this house\" or \"this one\", they mean this:\n" + describeHome(picked)
+    : "\n\nNo home is selected in the panel.";
+  request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {});
 }
 
 // ---------- 3. Drawing the map ----------
@@ -194,8 +392,9 @@ function showResult(result) {
 const LEAFLET_JS = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
 const LEAFLET_JS_CHECK = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=";  // refuses a tampered copy
 const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-let map = null, pinLayer = null;
-const pins = new Map();   // home id -> { marker, label }
+let map = null, pinLayer = null, stationLayer = null;
+const pins = new Map();       // home id -> { marker, label }
+const stations = new Map();   // station key -> its circle on the map
 
 function shortPrice(price) {
   if (price >= 1000000) return "$" + (price / 1000000).toFixed(price % 1000000 === 0 ? 0 : 1) + "M";
@@ -204,22 +403,43 @@ function shortPrice(price) {
 
 function drawMap() {
   const box = document.getElementById("map");
+  const mapbox = document.getElementById("mapbox"), layout = document.getElementById("layout");
+  const showMap = (yes) => { mapbox.hidden = !yes; layout.classList.toggle("with-map", yes); };
   const placed = homes.filter((home) => typeof home.latitude === "number" && typeof home.longitude === "number");
-  if (!window.L || placed.length === 0) { box.hidden = true; return; }
+  if (!window.L || placed.length === 0) { showMap(false); return; }
 
   try {
-    box.hidden = false;
+    showMap(true);
     if (!map) {
-      // Scrolling the page should not zoom the map by accident, so wheel zoom is off.
-      map = L.map(box, { scrollWheelZoom: false });
+      map = L.map(box, { scrollWheelZoom: true, zoomSnap: 0.5 });
+      // A trackpad pinch arrives as a scroll with Ctrl held. Those zoom the map.
+      // Plain scrolling is stopped before the map sees it, so it still moves the chat.
+      box.addEventListener("wheel", (event) => {
+        if (!event.ctrlKey && !event.metaKey) event.stopPropagation();
+      }, { capture: true });
       map.attributionControl.setPrefix(false);
       L.tileLayer(TILE_URL, {
         maxZoom: 19,
         attribution: "© OpenStreetMap contributors",
         referrerPolicy: "strict-origin-when-cross-origin",   // OpenStreetMap asks for this
       }).addTo(map);
+      stationLayer = L.layerGroup().addTo(map);
       pinLayer = L.layerGroup().addTo(map);
     }
+
+    // Train stations near the homes on show, each drawn once as a circle.
+    stationLayer.clearLayers();
+    stations.clear();
+    for (const home of placed) {
+      for (const station of (home.transit && home.transit.train_stations) || []) {
+        if (typeof station.latitude !== "number" || typeof station.longitude !== "number") continue;
+        if (stations.has(stationKey(station))) continue;
+        const circle = L.circleMarker([station.latitude, station.longitude], { radius: 6, className: "station-dot" });
+        circle.bindTooltip(el("span", "", stationText(station)));
+        stations.set(stationKey(station), circle.addTo(stationLayer));
+      }
+    }
+    document.getElementById("hint").hidden = stations.size === 0;
 
     pinLayer.clearLayers();
     pins.clear();
@@ -238,7 +458,7 @@ function drawMap() {
     if (placed.length === 1) map.setView([placed[0].latitude, placed[0].longitude], 15);
     else map.fitBounds(placed.map((home) => [home.latitude, home.longitude]), { padding: [36, 36], maxZoom: 16 });
   } catch (error) {
-    box.hidden = true;   // never let a map problem break the list
+    showMap(false);   // never let a map problem break the list
   }
 }
 
@@ -250,7 +470,29 @@ function select(id, from) {
     pin.label.classList.toggle("selected", homeId === id);
     pin.marker.setZIndexOffset(homeId === id ? 1000 : 0);
   }
-  if (from === "list" && map && pins.has(id)) map.panTo(pins.get(id).marker.getLatLng());
+  const picked = homes.find((home) => home.id === id);
+  const mine = new Set(((picked && picked.transit && picked.transit.train_stations) || []).map(stationKey));
+  for (const [key, circle] of stations) {
+    const shape = circle.getElement();
+    if (shape) shape.classList.toggle("active", mine.has(key));
+  }
+  if (from === "map") {
+    const list = document.getElementById("list");
+    const row = [...list.children].find((item) => item.dataset.id === id);
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;   // respect "reduce motion"
+    if (row) list.scrollTo({ top: row.offsetTop, behavior: calm ? "auto" : "smooth" });
+  }
+  if (from === "list" && map && pins.has(id)) {
+    const spot = pins.get(id).marker.getLatLng();
+    if (!map.getBounds().pad(-0.15).contains(spot)) map.panTo(spot);   // leave the view alone if the pin is already in it
+  }
+
+  // Say which home is selected, on screen and to ChatGPT.
+  const note = document.getElementById("picked");
+  note.textContent = picked ? "Selected: " + picked.address + ". Ask about \u201cthis home\u201d in the chat." : "";
+  note.hidden = !picked;
+  tellChat();
+  reportSize();
 }
 
 function loadMapLibrary() {
@@ -268,7 +510,7 @@ new ResizeObserver(reportSize).observe(document.documentElement);
 loadMapLibrary();
 
 request("ui/initialize", {
-  appInfo: { name: "home-results", version: "0.3.0" },
+  appInfo: { name: "home-results", version: "0.8.0" },
   appCapabilities: {},
   protocolVersion: "2026-01-26",
 }).then((result) => {

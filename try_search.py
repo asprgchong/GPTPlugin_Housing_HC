@@ -1,9 +1,18 @@
+"""Ask your running server for homes and print the answer in a readable way.
+
+Usage (the server must be running in another terminal):
+    python try_search.py '{"city": "Chicago", "min_bedrooms": 3, "max_price": 400000}'
+
+The part in quotes is the same set of filters ChatGPT would send.
+"""
+
 import json
 import sys
 import urllib.error
 import urllib.request
 
 SERVER_URL = "http://localhost:8787/mcp"
+
 
 def main() -> None:
     try:
@@ -41,6 +50,10 @@ def main() -> None:
     print(f"Filters:         {json.dumps(filters)}")
     print(f"Total matches:   {data['total_matches']}  (showing {data['showing']})")
     print(f"Could not check: {data['could_not_check'] or 'nothing'}")
+    if data.get("criteria"):
+        print(f"Criteria:        {' | '.join(item['label'] for item in data['criteria'])}")
+    if data.get("unknown_included"):
+        print(f"Unknown homes:   {data['unknown_matches']} included, listed after the fully checked ones")
     if data.get("next_offset") is not None:
         print(f"More homes:      yes, add \"offset\": {data['next_offset']} to see the next batch")
     if data.get("note"):
@@ -52,6 +65,15 @@ def main() -> None:
         print(f"  ${home['price']:>10,} | {show(home['bedrooms'])} bd | {show(home['bathrooms'])} ba | "
               f"{show(home['square_footage'])} sqft | {show(home['days_on_market'])} days | "
               f"{home['property_type']} | {home['listing_type']} | {home['address']}")
+        if home.get("unknown"):
+            print(f"               ? not confirmed: {', '.join(home['unknown'])}")
+        transit = home.get("transit")
+        if transit:
+            for station in transit["train_stations"]:
+                print(f"               train: {station['name']} | {station['lines']} | {station['agency']} | "
+                      f"about {station['walk_minutes']} min walk")
+            print(f"               buses: {transit['bus_routes_nearby'] or 'none nearby'}")
+
 
 if __name__ == "__main__":
     main()
